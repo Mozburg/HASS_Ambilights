@@ -298,6 +298,14 @@ jobs:
               throw "the installed exe never answered /health as $version"
             }
             Write-Host "installed app answered /health as $version"
+            # the window backend has to be importable inside the frozen build: when it is not,
+            # the app silently opens in the browser instead of its own window
+            $gui = Invoke-RestMethod -Uri "http://127.0.0.1:8125/health" -TimeoutSec 5
+            if (-not $gui.gui.available) {
+              Emit-Failure "the installed build cannot open a window: $($gui.gui.reason)"
+              throw "installed build has no usable window backend: $($gui.gui.reason)"
+            }
+            Write-Host "installed build can open its window"
 
             # the uninstall is a clean reset: seed everything it writes, prove none survives
             Stop-App | Out-Null

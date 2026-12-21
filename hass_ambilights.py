@@ -193,7 +193,7 @@ from PIL import Image
 #   MINOR - a new capability, backwards compatible
 #   PATCH - a bug fix
 # Bump this before tagging a release; CI checks the format and the CHANGELOG.
-__version__ = "2.16.0"
+__version__ = "2.17.0"
 
 
 # ---------------------------------------------------------------- config ----
@@ -295,11 +295,10 @@ SEND_BRIGHTNESS = _env("SEND_BRIGHTNESS", "1") == "1"
 # colour emits less luminous flux, so `value` is the only mode that keeps
 # apparent room brightness constant across hues.
 BRIGHTNESS_FROM = _env("BRIGHTNESS_FROM", "lstar")   # luminance | lstar | value
-# Brightness profile: a named starting point over the source channel, a gamma and a ceiling.
-# "balanced" is the identity, so an untouched install behaves exactly as before.
-BRIGHTNESS_PROFILE = _env("BRIGHTNESS_PROFILE", "balanced")
-BRIGHTNESS_GAMMA = float(_env("BRIGHTNESS_GAMMA", "1.0"))
-BRIGHTNESS_CEILING = float(_env("BRIGHTNESS_CEILING", "1.0"))
+# Brightness profile: the curve between each light's floor and ceiling. "perceptual" is the
+# previous default response, so an untouched install behaves exactly as before.
+BRIGHTNESS_PROFILE = _env("BRIGHTNESS_PROFILE", "perceptual")   # perceptual|linear|gamma|smooth
+BRIGHTNESS_GAMMA = float(_env("BRIGHTNESS_GAMMA", "1.0"))          # used by the gamma profile
 # auto: neutral frames ride the bulb's colour-temperature channel, colour stays xy.
 # color_temp: neutral frames only. xy: never (the old behaviour, in every mode).
 WHITE_MODE = _env("WHITE_MODE", "auto")
@@ -407,6 +406,8 @@ CALIBRATION_FRAMES = {
     "black": (0, 0, 0),
     "grey": (128, 128, 128),
     "white": (255, 255, 255),
+    "floor": (0, 0, 0),            # calibration step: the lowest brightness the light can show
+    "ceiling": (255, 255, 255),    # calibration step: the highest it should be sent
     "red": (255, 0, 0),
     "green": (0, 255, 0),
     "blue": (0, 0, 255),
@@ -419,7 +420,8 @@ CALIBRATION_GREY_ANCHOR = {"luminance": 0.2159, "lstar": 0.53, "value": 0.5}
 # what an uncalibrated light uses: the identity curve. This replaced BRIGHTNESS_GAMMA.
 CAL_DEFAULT_CURVE = {"black": 0.0, "grey": 128.0, "white": 255.0}
 # where the brightness slider starts for each step; the user moves it until it matches
-CALIBRATION_START_BRIGHTNESS = {"black": 20, "grey": 150, "white": 240,
+CALIBRATION_START_BRIGHTNESS = {"floor": 0, "ceiling": 255,
+                                "black": 20, "grey": 150, "white": 240,
                                 "red": 200, "green": 200, "blue": 200}
 
 # --------------------------------------------------------------- targets ----
@@ -1145,8 +1147,8 @@ function calibrationResults() {
   const help = document.createElement("div");
   help.className = "help";
   help.textContent = rows.length
-    ? "Curve is black/grey/white brightness; colour is how far red/green/blue may go "
-      + "relative to white."
+    ? "Level is each light's brightness floor and ceiling; colour is how far red/green/blue "
+      + "may go relative to white."
     : "Calibrate… walks you through matching each light to a reference patch on screen.";
   wrap.appendChild(help);
   rows.sort(([a], [b]) => a.localeCompare(b)).forEach(([entity, cal]) => {
@@ -1157,8 +1159,8 @@ function calibrationResults() {
     const values = document.createElement("span");
     values.className = "calvalues";
     const parts = [];
-    if (cal.black != null || cal.grey != null || cal.white != null) {
-      parts.push(`curve ${cal.black ?? "—"}/${cal.grey ?? "—"}/${cal.white ?? "—"}`);
+    if (cal.floor != null || cal.ceiling != null) {
+      parts.push(`floor ${cal.floor ?? 0} / ceiling ${cal.ceiling ?? 255}`);
     }
     if (cal.white_scale != null && Math.abs(cal.white_scale - 1) > 0.001) {
       parts.push(`white ${Math.round(6504 * cal.white_scale)}K`);
@@ -1286,7 +1288,7 @@ function renderSettings() {
       const btn = document.createElement("button");
       btn.type = "button"; btn.className = "btn primary"; btn.id = "calibrate";
       btn.textContent = "Calibrate brightness…";
-      btn.title = "Black, mid grey and white: the level response and the white point";
+      btn.title = "The lowest and highest brightness for each light, and its white point";
       btn.onclick = () => openCalibration("level");
       const btn2 = document.createElement("button");
       btn2.type = "button"; btn2.className = "btn"; btn2.id = "calibrate-color";
@@ -1564,7 +1566,7 @@ async function watchRestart(port) {
 // the others - a bulb's maximum output varies by colour, sometimes by a factor of two.
 // Hue and saturation are not calibrated: the screen already knows them, and nobody can
 // eyeball "rotate red eight degrees".
-const CAL_FLOWS = { level: ["black", "grey", "white"], colour: ["red", "green", "blue"] };
+const CAL_FLOWS = { level: ["floor", "ceiling"], colour: ["red", "green", "blue"] };
 const CAL_STEPS = [];                       // filled per flow - never the same array as a flow
 async function calCall(payload) {
   const r = await fetch("/api/calibration", {
@@ -1573,14 +1575,15 @@ async function calCall(payload) {
   });
   return r.json();
 }
-const CAL_FRAMES = { black: [0, 0, 0], grey: [128, 128, 128], white: [255, 255, 255],
+const CAL_FRAMES = { floor: [0, 0, 0], ceiling: [255, 255, 255],
                      red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255] };
-const CAL_START = { black: 0, grey: 128, white: 255, red: 255, green: 255, blue: 255 };
+const CAL_START = { floor: 0, ceiling: 255, red: 255, green: 255, blue: 255 };
 const CAL_HELP = {
-  black: "Turn it down until the lamp is as dim as it goes without switching off.",
-  grey: "Match a mid grey page: neither glowing nor muddy.",
-  white: "Match a white page for brightness, then nudge the colour temperature until the "
-         + "lamp's white matches the screen's.",
+  floor: "The black frame. Raise it until the lamp is as dim as it goes without flickering "
+         + "or stepping unevenly - this is the lowest brightness it will be sent. 0 is fine "
+         + "for a lamp that dims cleanly.",
+  ceiling: "The white frame. Set the highest brightness you want this light to reach, then "
+           + "nudge the colour temperature until the lamp's white matches the screen's.",
   red: "Make this as bright as green and blue will be - this is what stops one colour "
        + "outshining the others.",
   green: "Same apparent brightness as red. Green usually looks brightest at equal power.",
@@ -1606,7 +1609,7 @@ function calCaps() {
   // White is the reference the level curve already produces, so each colour is expressed as a
   // fraction of it - and a colour judged brighter than white is a value above 1. Dimming the
   // whole room to the strongest colour instead would mean nothing you set is what gets sent.
-  const white = CAL.values.white || 1;
+  const white = CAL.values.ceiling || 255;
   return { red: (CAL.values.red || 1) / white,
            green: (CAL.values.green || 1) / white,
            blue: (CAL.values.blue || 1) / white };
@@ -1616,7 +1619,7 @@ function calBody() {
   const step = calStep();
   const body = { action: "apply", entity: CAL.entity, frame: step,
                  brightness: CAL.values[step] };
-  if (step === "white" && CAL.kelvin) body.kelvin = CAL.kelvin;
+  if (step === "ceiling" && CAL.kelvin) body.kelvin = CAL.kelvin;
   return body;
 }
 
@@ -1728,7 +1731,7 @@ function renderCalibration() {
           </div>
         </div>
         ${slider("cal-level", "Brightness", 0, 255, CAL.values[step])}
-        ${step === "white" ? `
+        ${step === "ceiling" ? `
           <div class="row"><div><div class="label">White temperature</div>
             <div class="help">Left is warmer, right is cooler. Leave it alone if the
             lamp's white already matches the screen.</div></div>
@@ -1760,10 +1763,9 @@ function renderCalibration() {
   $("cal-next").onclick = async () => {
     const body = { action: "commit", entity: CAL.entity };
     if (CAL.flow === "level") {
-      body.black = CAL.values.black;
-      body.grey = CAL.values.grey;
-      body.white = CAL.values.white;
-      if (step === "white" && CAL.kelvin) body.kelvin = CAL.kelvin;
+      body.floor = CAL.values.floor;
+      body.ceiling = CAL.values.ceiling;
+      if (step === "ceiling" && CAL.kelvin) body.kelvin = CAL.kelvin;
     } else {
       body.caps = calCaps();
     }
@@ -2197,18 +2199,15 @@ SETTINGS = [
     _spec("SEND_MODE", "enum", "xy", "Colour", "Payload colour space",
           "xy = chromaticity (precise, recommended). rgb = legacy rgb_color.",
           values=["xy", "rgb"], advanced=True),
-    _spec("BRIGHTNESS_PROFILE", "enum", "balanced", "Colour", "Brightness profile",
-          "balanced = perceptual (CIELAB L*), the default. linear = physical luminance. "
-          "gamma = follow the brightest channel with the gamma below. dim = quieter, capped "
-          "at 55%. custom = use the three settings below.",
-          values=["balanced", "linear", "gamma", "dim", "custom"]),
+    _spec("BRIGHTNESS_PROFILE", "enum", "perceptual", "Colour", "Brightness curve",
+          "The curve from a frame's brightness to what is sent, between each light's floor "
+          "and ceiling. perceptual = CIELAB L* response (default). linear = physical light. "
+          "gamma = perceptual raised to the gamma below. smooth = S-curve, softer at both ends.",
+          values=["perceptual", "linear", "gamma", "smooth"]),
     _spec("BRIGHTNESS_GAMMA", "float", 1.0, "Colour", "Brightness gamma",
-          "Response exponent: 1.0 is linear, 2.2 dims the way a screen does, below 1 lifts "
-          "shadows.", min=0.4, max=3.0, step=0.05,
-          show_if={"BRIGHTNESS_PROFILE": ["gamma", "custom"]}),
-    _spec("BRIGHTNESS_CEILING", "float", 1.0, "Colour", "Brightness ceiling",
-          "Upper limit for the brightness sent, as a fraction of full.", min=0.1, max=1.0,
-          step=0.05, show_if={"BRIGHTNESS_PROFILE": "custom"}),
+          "Curve exponent for the gamma profile: above 1 dims the midtones, below 1 lifts "
+          "them. 1.0 is the perceptual curve.", min=0.4, max=3.0, step=0.05,
+          show_if={"BRIGHTNESS_PROFILE": "gamma"}),
     _spec("BRIGHTNESS_FROM", "enum", "lstar", "Calibration", "Brightness source",
           "luminance = physical light, lstar = perceptual CIELAB, value = brightest channel "
           "(hue has no effect).", values=["luminance", "lstar", "value"], advanced=True),
@@ -3209,9 +3208,9 @@ def apply_calibration(colour: dict, cal: dict) -> dict:
         return colour
     # Hue and saturation are taken from the screen: what a light needs correcting on is
     # level, white point, and how bright each colour can go.
-    level = calibrated_brightness(float(colour.get("luminance") or 0.0), cal)
-    if level is not None:
-        colour["calibration_brightness"] = level
+    floor, ceiling = light_bounds(cal)
+    colour["brightness_floor"] = floor
+    colour["brightness_ceiling"] = ceiling
     # The neutral path IS the reference: the curve already lands on the white the user chose,
     # so there is nothing to scale. Colours are expressed relative to that white.
     if not colour.get("white"):
@@ -3245,54 +3244,73 @@ def lstar_from_luminance(y: float) -> float:
     return 116.0 * f - 16.0
 
 
-# from: which channel feeds the curve (None = the BRIGHTNESS_FROM setting)
-# gamma: None = the BRIGHTNESS_GAMMA setting; ceiling: None = the BRIGHTNESS_CEILING setting
-BRIGHTNESS_PROFILES = {
-    # from=None keeps BRIGHTNESS_FROM, so choosing a profile never silently overrides the
-    # source channel the user set
-    "balanced": {"from": None, "gamma": 1.0, "ceiling": 1.0},
-    "linear": {"from": "luminance", "gamma": 1.0, "ceiling": 1.0},
-    "gamma": {"from": "value", "gamma": None, "ceiling": 1.0},
-    "dim": {"from": None, "gamma": 1.25, "ceiling": 0.55},
-    "custom": {"from": None, "gamma": None, "ceiling": None},
-}
+BRIGHTNESS_PROFILES = ("perceptual", "linear", "gamma", "smooth")
 
 
-def brightness_profile() -> dict:
-    """The active profile as {from, gamma, ceiling}, with the explicit settings filled in."""
-    chosen = BRIGHTNESS_PROFILES.get(str(BRIGHTNESS_PROFILE), BRIGHTNESS_PROFILES["balanced"])
-    return {
-        "profile": str(BRIGHTNESS_PROFILE),
-        "from": chosen["from"] or BRIGHTNESS_FROM,
-        "gamma": (BRIGHTNESS_GAMMA if chosen["gamma"] is None else chosen["gamma"]),
-        "ceiling": (BRIGHTNESS_CEILING if chosen["ceiling"] is None else chosen["ceiling"]),
-    }
+def brightness_curve(channel: float, luminance: float) -> float:
+    """The profile's curve: a 0..1 level in, a 0..1 fraction of the light's range out.
+
+    perceptual: the default response - the same piecewise curve through black / 50% grey /
+    white that the program applied before profiles existed (see brightness_for_luminance).
+    linear: physical luminance, regardless of the source channel.
+    gamma: the source channel raised to BRIGHTNESS_GAMMA.
+    smooth: an S-curve (smoothstep) - a gentler toe and shoulder.
+    """
+    name = str(BRIGHTNESS_PROFILE)
+    x = max(0.0, min(1.0, float(channel)))
+    if name == "linear":
+        return max(0.0, min(1.0, float(luminance)))
+    if name == "gamma":
+        return x ** max(0.05, float(BRIGHTNESS_GAMMA))
+    if name == "smooth":
+        return x * x * (3.0 - 2.0 * x)
+    return max(0.0, min(1.0, brightness_for_luminance(x) / 255.0))
+
+
+def light_bounds(cal: dict | None) -> tuple[float, float]:
+    """(floor, ceiling) brightness for one light; the full range when it has none.
+
+    A calibration written before 2.17 stored a three-point curve instead - black and white
+    are its floor and ceiling.
+    """
+    if not cal:
+        return 0.0, 255.0
+    floor = cal.get("floor")
+    ceiling = cal.get("ceiling")
+    if floor is None:
+        floor = cal.get("black", 0.0)
+    if ceiling is None:
+        ceiling = cal.get("white", 255.0)
+    floor = max(0.0, min(255.0, float(floor)))
+    ceiling = max(0.0, min(255.0, float(ceiling)))
+    if ceiling < floor:
+        floor, ceiling = ceiling, floor
+    return floor, ceiling
 
 
 def brightness_channel(colour: dict) -> float:
-    """The 0..1 quantity the brightness curve is applied to."""
-    source = brightness_profile()["from"]
-    if source == "value":
+    """The 0..1 quantity the curve is applied to."""
+    if BRIGHTNESS_FROM == "value":
         return max(colour["rgb"]) / 255.0
-    if source == "lstar":
+    if BRIGHTNESS_FROM == "lstar":
         return lstar_from_luminance(colour["luminance"]) / 100.0
     return colour["luminance"]
 
 
 def brightness_for_colour(colour: dict) -> int:
     measured = colour.get("calibration_brightness")
-    if measured is not None:
-        level = float(measured)             # a calibration step is being shown as-is
-    else:
-        # the curve - measured, or the identity default - decides the response
-        level = float(brightness_for_luminance(brightness_channel(colour)))
-        profile = brightness_profile()
-        if abs(profile["gamma"] - 1.0) > 1e-6:
-            level = 255.0 * (max(0.0, min(1.0, level / 255.0)) ** profile["gamma"])
-        level *= max(0.0, min(1.0, profile["ceiling"]))
+    if measured is not None:                 # a calibration step is being shown as-is
+        return int(round(max(1.0, min(255.0, float(measured)))))
+    floor = colour.get("brightness_floor")
+    ceiling = colour.get("brightness_ceiling")
+    floor = 0.0 if floor is None else float(floor)
+    ceiling = 255.0 if ceiling is None else float(ceiling)
+    fraction = brightness_curve(brightness_channel(colour), colour.get("luminance") or 0.0)
     cap = float(colour.get("calibration_cap", 1.0))
-    if cap != 1.0:                           # ... and no colour outshines another
-        level *= max(0.0, min(CAL_CAP_LIMIT, cap))   # above 1 is legitimate: 255 clamps
+    if cap != 1.0:                           # no colour outshines another
+        fraction *= max(0.0, min(CAL_CAP_LIMIT, cap))
+    fraction = max(0.0, min(1.0, fraction))
+    level = floor + (ceiling - floor) * fraction
     return int(round(max(1.0, min(255.0, level))))
 
 
@@ -5515,6 +5533,7 @@ def api_diagnostics():
 def health():
     return {
         "version": __version__,
+        "gui": gui_status(),
         "zone_grid": [ZONE_ROWS, ZONE_COLS],
         "zone_count": ZONE_COUNT,
         "ha_url": HA_URL,
@@ -5709,9 +5728,14 @@ def load_calibration() -> None:
     for entity, entry in (data or {}).items():
         if isinstance(entry, dict) and entity.startswith("light."):
             record = {}
-            for key in ("black", "grey", "white", "cap_red", "cap_green", "cap_blue"):
+            for key in ("floor", "ceiling", "cap_red", "cap_green", "cap_blue"):
                 if entry.get(key) is not None:
                     record[key] = float(entry[key])
+            # pre-2.17 stored a three-point level curve; its ends are the floor and ceiling
+            if "floor" not in record and entry.get("black") is not None:
+                record["floor"] = float(entry["black"])
+            if "ceiling" not in record and entry.get("white") is not None:
+                record["ceiling"] = float(entry["white"])
             # 2.13.1 stored factors normalised to the peak of all four, so white carried a
             # factor below 1 and every colour was divided by it. Re-express them relative to
             # white, which is the reference the curve already produces.
@@ -5777,10 +5801,10 @@ def _send_now(entity: str, xy, brightness: int, kelvin: float | None = None) -> 
 def get_calibration():
     return {"ok": True, "lights": CALIBRATION,
             "frames": {name: list(rgb) for name, rgb in CALIBRATION_FRAMES.items()},
-            "flows": {"level": ["black", "grey", "white"],
+            "flows": {"level": ["floor", "ceiling"],
                       "colour": ["red", "green", "blue"]},
             "start_brightness": CALIBRATION_START_BRIGHTNESS,
-            "defaults": {"curve": CAL_DEFAULT_CURVE}}
+            "defaults": {"floor": 0.0, "ceiling": 255.0, "curve": CAL_DEFAULT_CURVE}}
 
 
 @app.post("/api/calibration")
@@ -5858,7 +5882,7 @@ def post_calibration(payload: Any = Body(...)):
         # 1 because HA treats brightness 0 as "turn the light off"
         brightness = max(0, min(255, brightness))
         rgb = CALIBRATION_FRAMES[frame]
-        neutral = frame in ("black", "grey", "white")
+        neutral = frame in ("black", "grey", "white", "floor", "ceiling")
         # a neutral patch is shown and sent as the same chromaticity; the level is the
         # brightness. A primary is sent at full chroma and its own brightness ceiling.
         xy = tuple(D65_XY) if neutral else xy_from_rgb(rgb)
@@ -5882,9 +5906,17 @@ def post_calibration(payload: Any = Body(...)):
         if not entity.startswith("light."):
             return JSONResponse({"ok": False, "error": "entity must be a light"}, status_code=400)
         record = dict(CALIBRATION.get(entity) or {})
-        for key in ("black", "grey", "white"):
+        # floor/ceiling are the light's usable range: 0 is a valid floor (the send floors at 1)
+        for key in ("floor", "ceiling"):
             if payload.get(key) is not None:
-                record[key] = max(1.0, min(255.0, float(payload[key])))
+                record[key] = max(0.0, min(255.0, float(payload[key])))
+        # old names still accepted, so a cached page or a script keeps working
+        if payload.get("black") is not None:
+            record["floor"] = max(0.0, min(255.0, float(payload["black"])))
+        if payload.get("white") is not None:
+            record["ceiling"] = max(0.0, min(255.0, float(payload["white"])))
+        for key in ("black", "grey", "white"):
+            record.pop(key, None)
         if payload.get("white_scale") is not None:
             record["white_scale"] = max(0.5, min(1.6, float(payload["white_scale"])))
         if payload.get("kelvin") is not None:
@@ -6277,11 +6309,27 @@ def post_calibrate():
     return {"ok": True, "started": True, "entity": entity}
 
 
-def gui_available() -> bool:
-    """Is there a native window to open (pywebview and a backend)?"""
+def gui_status() -> dict:
+    """Whether this build can open a native window, and why not when it cannot."""
     import importlib.util
 
-    return importlib.util.find_spec("webview") is not None
+    if importlib.util.find_spec("webview") is None:
+        return {"available": False,
+                "reason": "pywebview is not bundled in this build (or not installed)"}
+    try:
+        import webview  # noqa: F401
+    except Exception as exc:                 # a missing native dependency costs more than ImportError
+        return {"available": False, "reason": f"pywebview will not import: {exc}"}
+    return {"available": True, "reason": ""}
+
+
+def gui_available() -> bool:
+    """Is there a native window to open (pywebview and a backend)? Says why in the log."""
+    status = gui_status()
+    if not status["available"]:
+        log.warning("%s - the settings page will open in the default browser instead",
+                    status["reason"])
+    return status["available"]
 
 
 def tray_icon_image():
@@ -6433,10 +6481,9 @@ def run_window(url: str, close_to_tray: bool | None = None) -> int:
     """The UI in a native window; with CLOSE_TO_TRAY, closing hides it."""
     if close_to_tray is None:
         close_to_tray = CLOSE_TO_TRAY
-    try:
-        import webview
-    except ImportError:
-        log.warning("pywebview is not installed - using your browser instead")
+    def _browser_fallback(reason: str) -> int:
+        log.error("could not open the native window (%s) - falling back to your browser; "
+                  "the full traceback is above", reason)
         import webbrowser
 
         webbrowser.open(url)
@@ -6445,12 +6492,22 @@ def run_window(url: str, close_to_tray: bool | None = None) -> int:
                 time.sleep(1)
         except KeyboardInterrupt:
             return 0
-    window = webview.create_window("HASS Ambilights", url, width=1180, height=840,
-                                   min_size=(900, 600))
-    if close_to_tray:
-        start_tray_for_window(window, url)
-        window.events.closing += lambda: _hide_instead_of_close(window)
-    webview.start()
+
+    try:
+        import webview
+    except Exception as exc:                 # ImportError, or a missing native dependency
+        log.exception("pywebview will not import")
+        return _browser_fallback(f"pywebview will not import: {exc}")
+    try:
+        window = webview.create_window("HASS Ambilights", url, width=1180, height=840,
+                                       min_size=(900, 600))
+        if close_to_tray:
+            start_tray_for_window(window, url)
+            window.events.closing += lambda: _hide_instead_of_close(window)
+        webview.start()
+    except Exception as exc:                 # e.g. WebView2 runtime missing, pythonnet absent
+        log.exception("pywebview could not start a window")
+        return _browser_fallback(f"window backend failed: {exc}")
     return 0
 
 

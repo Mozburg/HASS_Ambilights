@@ -30,7 +30,7 @@ Invoke-Step { python -m PyInstaller --noconfirm --clean --onedir --windowed `
   --version-file packaging/version_info.txt `
   --collect-submodules uvicorn `
   --collect-submodules pystray `
-  --collect-submodules webview `
+  --collect-all webview `
   --hidden-import pystray._win32 `
   --exclude-module matplotlib `
   hass_ambilights.py } "PyInstaller (one folder)"
@@ -48,7 +48,7 @@ Invoke-Step { python -m PyInstaller --noconfirm --onefile --windowed `
   --version-file packaging/version_info.txt `
   --collect-submodules uvicorn `
   --collect-submodules pystray `
-  --collect-submodules webview `
+  --collect-all webview `
   --hidden-import pystray._win32 `
   --exclude-module matplotlib `
   hass_ambilights.py } "PyInstaller"

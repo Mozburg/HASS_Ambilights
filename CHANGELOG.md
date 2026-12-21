@@ -8,6 +8,22 @@ and `hass_ambilights.py --version`.
 
 ## [Unreleased]
 
+## [2.16.0] — 2026-11-23
+
+### Added
+- **Brightness profiles.** `BRIGHTNESS_PROFILE` picks a named response — `balanced` (the
+  default, unchanged behaviour), `linear` (physical luminance), `gamma` (follow the brightest
+  channel with `BRIGHTNESS_GAMMA`), `dim` (capped at 55%), or `custom` (use `BRIGHTNESS_GAMMA`
+  and `BRIGHTNESS_CEILING` directly). A profile never overrides `BRIGHTNESS_FROM` unless it
+  names a source itself. `BRIGHTNESS_GAMMA` is the slider: 1.0 linear, 2.2 dims the way a
+  screen does, below 1 lifts shadows. Both appear in the Colour card, with the gamma and
+  ceiling rows shown only for the profiles that use them.
+- **Always use the primary monitor.** `MONITOR_PRIMARY` follows the display Windows marks as
+  primary — the one whose rectangle contains the desktop origin — whatever its position in
+  the monitor list, so a reordered or hot-plugged set of displays cannot move the capture to
+  another screen. It overrides the Monitor choice and switches live like `MONITOR_INDEX`.
+- Condition rules in the settings UI accept a list of values (`{"SETTING": ["a", "b"]}`).
+
 ## [2.15.4] — 2026-11-23
 
 ### Fixed

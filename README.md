@@ -1,6 +1,6 @@
 # HASS Ambilights
 
-**Version 2.15.4** · [changelog](CHANGELOG.md) · [semantic versioning](https://semver.org)
+**Version 2.16.0** · [changelog](CHANGELOG.md) · [semantic versioning](https://semver.org)
 
 Mirror what's on your screen onto Home Assistant lights — Ambilight style — with a
 web UI for every knob, and a colour pipeline that actually matches the panel.
@@ -312,6 +312,30 @@ The check runs eight seconds after start-up, again two and fifteen minutes later
 `UPDATE_INTERVAL_HOURS` (6 by default); opening the settings page refreshes an answer older
 than five minutes. `GET /api/update` returns the state and `GET /api/update?refresh=1` forces a
 fresh look.
+
+## Brightness profiles
+
+`BRIGHTNESS_PROFILE` sets the shape of the brightness response on top of the per-light
+calibration curve:
+
+| profile | source | gamma | ceiling |
+|---|---|---|---|
+| `balanced` (default) | your `BRIGHTNESS_FROM` | 1.0 | full |
+| `linear` | physical luminance | 1.0 | full |
+| `gamma` | brightest channel | `BRIGHTNESS_GAMMA` | full |
+| `dim` | your `BRIGHTNESS_FROM` | 1.25 | 55% |
+| `custom` | your `BRIGHTNESS_FROM` | `BRIGHTNESS_GAMMA` | `BRIGHTNESS_CEILING` |
+
+`BRIGHTNESS_GAMMA` is the response exponent: 1.0 is linear, 2.2 dims the way a display does,
+below 1 lifts shadows. `balanced` is the identity, so an untouched install behaves exactly as
+it did before.
+
+## Primary monitor
+
+`MONITOR_PRIMARY` captures the display Windows marks as primary regardless of its index in
+the monitor list — the one whose rectangle contains the desktop origin. Turn it on when
+displays are reordered, hot-plugged or mirrored and the capture keeps landing on the wrong
+screen. It overrides the Monitor picker and applies as soon as it is saved.
 
 ## Pausing
 

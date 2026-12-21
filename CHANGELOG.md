@@ -8,6 +8,31 @@ and `hass_ambilights.py --version`.
 
 ## [Unreleased]
 
+## [2.17.0] — 2026-11-23
+
+### Changed
+- **Brightness calibration is now a floor and a ceiling per light**, in place of the
+  three-point (black / grey / white) level curve. Both default to the full range. The
+  "Calibrate brightness…" flow is two steps — a black frame and a white frame — and each light
+  is kept inside its own range while the other lights are untouched. Calibrations saved before
+  this release migrate on load: black becomes the floor, white becomes the ceiling, the mid
+  point is dropped.
+- **The brightness curve is a global profile**: `perceptual` (the default — the same curve the
+  program always used), `linear` (physical luminance), `gamma` (the channel raised to
+  `BRIGHTNESS_GAMMA`, with the slider), and `smooth` (an S-curve). Brightness is now
+
+      floor + (ceiling - floor) * curve(channel) * colour_cap
+
+  The previous profiles had no effect on a calibrated light, because the calibration's stored
+  brightness was sent verbatim and the profile was only consulted for uncalibrated lights.
+
+### Fixed
+- **The installed app opening in the browser instead of its own window.** The one-folder build
+  bundled pywebview's Python modules but not its data and native files (`--collect-submodules`
+  instead of `--collect-all`), so the window backend could not start and the app fell back to
+  the default browser. Also: a fallback now logs the exception and the reason
+  (`could not open the native window (...)`) instead of happening silently.
+
 ## [2.16.0] — 2026-11-23
 
 ### Added

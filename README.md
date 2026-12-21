@@ -1,6 +1,6 @@
 # HASS Ambilights
 
-**Version 2.16.0** · [changelog](CHANGELOG.md) · [semantic versioning](https://semver.org)
+**Version 2.17.0** · [changelog](CHANGELOG.md) · [semantic versioning](https://semver.org)
 
 Mirror what's on your screen onto Home Assistant lights — Ambilight style — with a
 web UI for every knob, and a colour pipeline that actually matches the panel.
@@ -315,20 +315,31 @@ fresh look.
 
 ## Brightness profiles
 
-`BRIGHTNESS_PROFILE` sets the shape of the brightness response on top of the per-light
-calibration curve:
+Brightness has two halves. **Per light**, calibration stores a **floor** and a **ceiling** —
+the brightness range that light is allowed to use, the full range (0 and 255) by default. Each
+light is then kept inside its own range, so a lamp that buzzes at the bottom or blows out at the
+top is bounded without touching any other light.
 
-| profile | source | gamma | ceiling |
-|---|---|---|---|
-| `balanced` (default) | your `BRIGHTNESS_FROM` | 1.0 | full |
-| `linear` | physical luminance | 1.0 | full |
-| `gamma` | brightest channel | `BRIGHTNESS_GAMMA` | full |
-| `dim` | your `BRIGHTNESS_FROM` | 1.25 | 55% |
-| `custom` | your `BRIGHTNESS_FROM` | `BRIGHTNESS_GAMMA` | `BRIGHTNESS_CEILING` |
+**Globally**, `BRIGHTNESS_PROFILE` sets the curve from a frame's brightness to how much of that
+range is used:
 
-`BRIGHTNESS_GAMMA` is the response exponent: 1.0 is linear, 2.2 dims the way a display does,
-below 1 lifts shadows. `balanced` is the identity, so an untouched install behaves exactly as
-it did before.
+| profile | curve |
+|---|---|
+| `perceptual` (default) | CIELAB L* response — the same curve the program always used |
+| `linear` | physical luminance |
+| `gamma` | the source channel raised to `BRIGHTNESS_GAMMA` |
+| `smooth` | an S-curve (smoothstep), a gentler toe and shoulder |
+
+`BRIGHTNESS_GAMMA` is the slider for the `gamma` profile: 1.0 is the identity, above 1 dims the
+midtones, below 1 lifts them. The curve is applied *before* the per-light range:
+
+```
+brightness = floor + (ceiling - floor) * profile_curve(frame) * colour_cap
+```
+
+with `BRIGHTNESS_FROM` (lstar, luminance or value) still choosing the input channel. Calibrations
+saved before 2.17 stored three points (black, grey, white); on load, black becomes the floor and
+white becomes the ceiling.
 
 ## Primary monitor
 

@@ -1486,21 +1486,56 @@ if _sh.which("node"):
 else:
     assert "CAL_STEPS" in m.UI_HTML, "the panel must define its steps"
 
-# a level curve that passes exactly through what was measured (the grey anchor moves with
-# the brightness channel, so pin the channel this section measures in)
+# per light: a floor and a ceiling (full range by default); the profile supplies the curve
+assert m.light_bounds(None) == (0.0, 255.0)
+assert m.light_bounds({}) == (0.0, 255.0)
+assert m.light_bounds({"floor": 30.0, "ceiling": 200.0}) == (30.0, 200.0)
+assert m.light_bounds({"black": 70.0, "grey": 150.0, "white": 240.0}) == (70.0, 240.0), (
+    "a pre-2.17 three-point curve carries across as floor=black, ceiling=white")
+assert m.light_bounds({"floor": 200.0, "ceiling": 50.0}) == (50.0, 200.0), "bounds are ordered"
+
 m.BRIGHTNESS_FROM = "luminance"
-_cal = {"black": 70.0, "grey": 150.0, "white": 240.0}
-assert m.calibrated_brightness(0.0, _cal) == 70, m.calibrated_brightness(0.0, _cal)
-assert m.calibrated_brightness(m.CALIBRATION_LEVEL_LUMINANCE["grey"], _cal) == 150
-assert m.calibrated_brightness(1.0, _cal) == 240
-_levels = [m.calibrated_brightness(y, _cal) for y in (0.0, 0.05, 0.2159, 0.5, 1.0)]
-assert _levels == sorted(_levels) and len(set(_levels)) == 5, _levels
-# a lamp that is nearly black at 20% is followed, not averaged
-_dark_heavy = {"black": 40.0, "grey": 60.0, "white": 250.0}
-assert m.calibrated_brightness(0.4, _dark_heavy) < m.calibrated_brightness(0.4, _cal)
-# without all three points there is no curve to apply
-assert m.calibrated_brightness(0.5, {"black": 20.0}) is None
-print(f"calibration ok: level curve through the measured points {_levels}")
+_keep_curve = (m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA)
+try:
+    _mid = {"rgb": [128, 128, 128], "xy": [0.3127, 0.3290], "luminance": 0.5}
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "perceptual", 1.0
+    _perc = m.brightness_for_colour(_mid)
+    m.BRIGHTNESS_PROFILE = "linear"
+    _lin = m.brightness_for_colour(_mid)
+    assert abs(_lin - 128) <= 2, f"linear follows luminance: {_lin}"
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "gamma", 1.0
+    _one = m.brightness_for_colour(_mid)
+    m.BRIGHTNESS_GAMMA = 2.2
+    _dark = m.brightness_for_colour(_mid)
+    m.BRIGHTNESS_GAMMA = 0.5
+    _lift = m.brightness_for_colour(_mid)
+    assert _dark < _one < _lift, f"gamma must change the curve: {_dark}/{_one}/{_lift}"
+    assert _lift > _perc or _dark < _perc, "gamma must differ from the perceptual curve"
+    m.BRIGHTNESS_PROFILE = "smooth"
+    _smooth = m.brightness_for_colour(_mid)
+    assert len({_perc, _lin, _dark, _smooth}) >= 3, (_perc, _lin, _dark, _smooth)
+
+    # the floor and ceiling squeeze the curve into the light's own range
+    _bounded = dict(_mid, brightness_floor=40.0, brightness_ceiling=200.0)
+    m.BRIGHTNESS_PROFILE = "linear"
+    assert m.brightness_for_colour(_bounded) == 120, m.brightness_for_colour(_bounded)
+
+    # a calibrated light still goes through the profile - it used to bypass it entirely,
+    # which is why picking a profile did nothing once a light was calibrated
+    _lit = {"rgb": [128, 128, 128], "xy": list(m.xy_from_rgb([140, 140, 140])),
+            "luminance": 0.5, "white": True}
+    m.apply_calibration(_lit, {"floor": 20.0, "ceiling": 220.0})
+    assert (_lit["brightness_floor"], _lit["brightness_ceiling"]) == (20.0, 220.0), _lit
+    assert "calibration_brightness" not in _lit, "the profile must not be bypassed"
+    m.BRIGHTNESS_PROFILE = "linear"
+    assert m.brightness_for_colour(_lit) == 120, m.brightness_for_colour(_lit)
+    m.BRIGHTNESS_PROFILE = "gamma"
+    m.BRIGHTNESS_GAMMA = 2.2
+    assert m.brightness_for_colour(_lit) < 120, "gamma must reach a calibrated light too"
+finally:
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = _keep_curve
+print(f"calibration ok: floor/ceiling per light, curves perceptual={_perc} linear={_lin} "
+      f"gamma2.2={_dark} lift={_lift} smooth={_smooth}")
 
 # caps: whichever colour was chosen brightest sets the scale, the rest come down to match
 _caps = {"cap_red": 1.0, "cap_green": 150 / 255, "cap_blue": 90 / 255}
@@ -1510,7 +1545,7 @@ _blue = m.colour_cap(m.xy_from_rgb([0, 0, 255]), _caps)
 assert abs(_red - 1.0) < 1e-6 and _green < 0.65 and _blue < 0.40, (_red, _green, _blue)
 # white is one of the four outputs being equalised: if it is judged dimmest, a white page
 # must not outshine the colour that was matched to it
-_cals = {"black": 70.0, "grey": 150.0, "white": 240.0,
+_cals = {"floor": 0.0, "ceiling": 240.0,
          "cap_red": 200 / 240, "cap_green": 255 / 240, "cap_blue": 120 / 240}
 _seen_caps = {}
 for _name, _rgb in (("white", [255, 255, 255]), ("red", [255, 0, 0]),
@@ -1521,7 +1556,8 @@ for _name, _rgb in (("white", [255, 255, 255]), ("red", [255, 0, 0]),
     _seen_caps[_name] = (_c.get("calibration_cap", 1.0), m.brightness_for_colour(_c))
 # every judged value must come out exactly as judged, including one above white: dimming the
 # whole room to the strongest colour would mean nothing you set is what gets sent
-_judged = {"white": 240, "red": 200, "green": 255, "blue": 120}
+# green was judged brighter than white; the ceiling is the light's limit, so it stops there
+_judged = {"white": 240, "red": 200, "green": 240, "blue": 120}
 for _name, _value in _judged.items():
     assert _seen_caps[_name][1] == _value, (
         f"{_name} was judged {_value} but sent {_seen_caps[_name][1]}")
@@ -1545,7 +1581,7 @@ m.apply_calibration(_frame, _cal_light)
 assert _frame.get("calibration_cap") is not None, _frame
 _bright = m.brightness_for_colour(_frame)
 _uncapped = {"rgb": [0, 255, 0], "xy": list(m.xy_from_rgb([0, 255, 0])),
-             "luminance": 0.5, "calibration_brightness": m.calibrated_brightness(0.5, _cal_light)}
+             "luminance": 0.5, "brightness_floor": 70.0, "brightness_ceiling": 240.0}
 assert _bright < m.brightness_for_colour(_uncapped), (
     f"a capped colour must come out dimmer: {_bright}")
 # a grey frame is levelled, never capped: caps describe coloured output
@@ -1563,7 +1599,9 @@ m.CALIBRATION["light.old"] = {"black": 60.0, "grey": 140.0, "white": 230.0,
                               "cap_blue": 0.4}
 assert m.save_calibration()
 m.CALIBRATION.clear(); m.load_calibration()
-assert m.CALIBRATION["light.old"]["grey"] == 140.0, m.CALIBRATION
+assert m.CALIBRATION["light.old"]["floor"] == 60.0, m.CALIBRATION
+assert m.CALIBRATION["light.old"]["ceiling"] == 230.0, m.CALIBRATION
+assert "grey" not in m.CALIBRATION["light.old"], "the old mid point is dropped"
 assert m.CALIBRATION["light.old"]["cap_blue"] == 0.4, m.CALIBRATION
 _cal_file = m.calibration_path()
 _cal_file.write_text(json.dumps({"light.legacy": {"hue": 0.0, "chroma": 1.0, "level": 1.0,
@@ -1600,7 +1638,13 @@ try:
                                            "blue": 100 / 235}})
     assert _commit["ok"], _commit
     _rec = m.CALIBRATION["light.cal"]
-    assert _rec["grey"] == 140 and abs(_rec["white_scale"] - 5800 / 6504) < 1e-4, _rec
+    assert _rec["floor"] == 30 and _rec["ceiling"] == 235, _rec
+    assert "grey" not in _rec, "the old mid point is not stored"
+    assert abs(_rec["white_scale"] - 5800 / 6504) < 1e-4, _rec
+    _new = m.post_calibration({"action": "commit", "entity": "light.cal",
+                               "floor": 25, "ceiling": 210})
+    assert _new["ok"] and m.CALIBRATION["light.cal"]["floor"] == 25, _new
+    assert m.CALIBRATION["light.cal"]["ceiling"] == 210, m.CALIBRATION
     assert abs(_rec["cap_green"] - (160 / 235)) < 1e-4, _rec
     assert _rec["cap_red"] > 1.0, "a colour judged brighter than white is allowed above 1.0"
     assert abs(_rec["cap_blue"] - (100 / 235)) < 1e-4, _rec
@@ -1608,7 +1652,7 @@ try:
     # nothing to record only when there is no existing record to merge into
     assert m.post_calibration({"action": "commit", "entity": "light.nothing"}).status_code == 400
     print(f"calibration ok: the panel's calls send the chosen brightness and record "
-          f"{_rec['black']}/{_rec['grey']}/{_rec['white']}")
+          f"floor {_rec['floor']} / ceiling {_rec['ceiling']}")
 finally:
     m._send_now = _orig_send
     m.CALIBRATION.pop("light.cal", None)
@@ -1738,51 +1782,20 @@ assert "setInterval(pollUpdate" in _ui_src, "the page has to keep asking"
 assert "api/update?refresh=1" in _ui_src, "and ask for a fresh answer when it opens"
 print("update delivery ok: found, notified once via tray, refreshed on page open")
 
-# --- brightness profiles and the primary monitor ---------------------------
-def _grey(value=128):
-    r = g = b = value
-    lin = (value / 255.0) ** 2.2
-    return {"rgb": [r, g, b], "luminance": lin, "xy": [0.3127, 0.3290]}
-
-
-_keep = (m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA, m.BRIGHTNESS_CEILING, m.BRIGHTNESS_FROM)
-try:
-    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "balanced", 1.0
-    m.BRIGHTNESS_CEILING, m.BRIGHTNESS_FROM = 1.0, "lstar"
-    _base = m.brightness_for_colour(_grey())
-    assert m.brightness_profile()["gamma"] == 1.0, "balanced is the identity"
-
-    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "gamma", 2.2
-    _dark = m.brightness_for_colour(_grey())
-    m.BRIGHTNESS_GAMMA = 0.6
-    _lifted = m.brightness_for_colour(_grey())
-    assert _dark < _base < _lifted, (
-        f"a gamma above 1 must darken and below 1 lift: {_dark} / {_base} / {_lifted}")
-
-    m.BRIGHTNESS_PROFILE = "dim"
-    assert m.brightness_for_colour(_grey()) <= round(255 * 0.55), "dim is capped at 55%"
-    assert m.brightness_profile()["ceiling"] == 0.55, m.brightness_profile()
-
-    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_CEILING, m.BRIGHTNESS_GAMMA = "custom", 0.8, 1.0
-    assert m.brightness_profile()["ceiling"] == 0.8, "custom uses the explicit ceiling"
-    assert m.brightness_for_colour(_grey()) <= round(255 * 0.8), "and applies it"
-
-    # a reordered monitor list must not move the capture off the primary
-    _mons = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
-             {"left": -1920, "top": 0, "width": 1920, "height": 1080},   # left of primary
-             {"left": 0, "top": 0, "width": 1920, "height": 1080},        # primary, at 2
-             {"left": 1920, "top": 0, "width": 2560, "height": 1440}]     # right of primary
-    assert m.primary_monitor_index(_mons) == 2, m.primary_monitor_index(_mons)
-    assert m.pick_monitor(_mons, 3, True)[0] == 2, "primary=True must ignore MONITOR_INDEX"
-    assert m.pick_monitor(_mons, 3, False)[0] == 3, "primary=False keeps the chosen monitor"
-    _no_primary = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
-                   {"left": 100, "top": 100, "width": 800, "height": 600}]
-    assert m.pick_monitor(_no_primary, 1, True)[0] == 1, "fall back to the first real monitor"
-    assert "Array.isArray(want)" in _ui_src, "show_if must accept a list of allowed values"
-    print("profiles ok: balanced/linear/gamma/dim/custom, gamma both ways, primary monitor")
-finally:
-    (m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA, m.BRIGHTNESS_CEILING,
-     m.BRIGHTNESS_FROM) = _keep
+# --- the primary monitor ---------------------------------------------------
+# a reordered monitor list must not move the capture off the primary
+_mons = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
+         {"left": -1920, "top": 0, "width": 1920, "height": 1080},   # left of primary
+         {"left": 0, "top": 0, "width": 1920, "height": 1080},        # primary, at 2
+         {"left": 1920, "top": 0, "width": 2560, "height": 1440}]     # right of primary
+assert m.primary_monitor_index(_mons) == 2, m.primary_monitor_index(_mons)
+assert m.pick_monitor(_mons, 3, True)[0] == 2, "primary=True must ignore MONITOR_INDEX"
+assert m.pick_monitor(_mons, 3, False)[0] == 3, "primary=False keeps the chosen monitor"
+_no_primary = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
+               {"left": 100, "top": 100, "width": 800, "height": 600}]
+assert m.pick_monitor(_no_primary, 1, True)[0] == 1, "fall back to the first real monitor"
+assert "Array.isArray(want)" in _ui_src, "show_if must accept a list of allowed values"
+print("primary monitor ok: chosen by position, not by index")
 
 # --- pause: the lights stop being told anything ----------------------------
 assert 'id="pause"' in _ui_src, "the settings page needs a pause control"

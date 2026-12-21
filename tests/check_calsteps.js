@@ -9,7 +9,7 @@ for (const m of block[1].matchAll(/(\w+):\s*\[([^\]]*)\]/g)) {
   flows[m[1]] = m[2].split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
 }
 
-const want = { level: ["black", "grey", "white"], colour: ["red", "green", "blue"] };
+const want = { level: ["floor", "ceiling"], colour: ["red", "green", "blue"] };
 let ok = Object.keys(want).every((k) =>
   flows[k] && flows[k].length === want[k].length && want[k].every((s, i) => flows[k][i] === s));
 ok = ok

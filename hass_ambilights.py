@@ -5533,6 +5533,7 @@ def api_diagnostics():
 def health():
     return {
         "version": __version__,
+        "gui": gui_status(),
         "zone_grid": [ZONE_ROWS, ZONE_COLS],
         "zone_count": ZONE_COUNT,
         "ha_url": HA_URL,
@@ -6308,15 +6309,27 @@ def post_calibrate():
     return {"ok": True, "started": True, "entity": entity}
 
 
-def gui_available() -> bool:
-    """Is there a native window to open (pywebview and a backend)? Says why in the log."""
+def gui_status() -> dict:
+    """Whether this build can open a native window, and why not when it cannot."""
     import importlib.util
 
-    if importlib.util.find_spec("webview") is not None:
-        return True
-    log.warning("pywebview is not bundled in this build (or not installed) - the settings "
-                "page will open in the default browser instead")
-    return False
+    if importlib.util.find_spec("webview") is None:
+        return {"available": False,
+                "reason": "pywebview is not bundled in this build (or not installed)"}
+    try:
+        import webview  # noqa: F401
+    except Exception as exc:                 # a missing native dependency costs more than ImportError
+        return {"available": False, "reason": f"pywebview will not import: {exc}"}
+    return {"available": True, "reason": ""}
+
+
+def gui_available() -> bool:
+    """Is there a native window to open (pywebview and a backend)? Says why in the log."""
+    status = gui_status()
+    if not status["available"]:
+        log.warning("%s - the settings page will open in the default browser instead",
+                    status["reason"])
+    return status["available"]
 
 
 def tray_icon_image():

@@ -31,7 +31,9 @@ and `hass_ambilights.py --version`.
   bundled pywebview's Python modules but not its data and native files (`--collect-submodules`
   instead of `--collect-all`), so the window backend could not start and the app fell back to
   the default browser. Also: a fallback now logs the exception and the reason
-  (`could not open the native window (...)`) instead of happening silently.
+  (`could not open the native window (...)`), and `/health` reports
+  `gui: {available, reason}` so it is diagnosable from a browser or a log line. The Windows
+  CI job now fails if the installed build reports no usable window backend.
 
 ## [2.16.0] — 2026-11-23
 

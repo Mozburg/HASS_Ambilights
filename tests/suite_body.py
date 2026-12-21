@@ -1795,6 +1795,13 @@ _no_primary = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
                {"left": 100, "top": 100, "width": 800, "height": 600}]
 assert m.pick_monitor(_no_primary, 1, True)[0] == 1, "fall back to the first real monitor"
 assert "Array.isArray(want)" in _ui_src, "show_if must accept a list of allowed values"
+# /health says whether this build can open a window, so a browser fallback is diagnosable
+_gui = m.gui_status()
+assert set(_gui) == {"available", "reason"} and isinstance(_gui["available"], bool), _gui
+assert "gui" in m.health(), "health must report the window backend"
+assert "gui.available" in _pl.Path(m.__file__).parent.joinpath(
+    ".github", "workflows", "windows.yml").read_text(encoding="utf-8"), (
+    "CI must assert the installed build can open a window")
 print("primary monitor ok: chosen by position, not by index")
 
 # --- pause: the lights stop being told anything ----------------------------

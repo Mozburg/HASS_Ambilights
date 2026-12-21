@@ -193,7 +193,7 @@ from PIL import Image
 #   MINOR - a new capability, backwards compatible
 #   PATCH - a bug fix
 # Bump this before tagging a release; CI checks the format and the CHANGELOG.
-__version__ = "2.15.4"
+__version__ = "2.16.0"
 
 
 # ---------------------------------------------------------------- config ----
@@ -264,6 +264,7 @@ MAX_TRANSITION = float(_env("MAX_TRANSITION", "0.9"))
 # (so the per-cell mean is honest) and that thirds land on real boundaries.
 GRID_SIZE = (64, 36)                              # (width, height)
 MONITOR_INDEX = int(_env("MONITOR_INDEX", "1"))   # mss: 0 = all, 1 = primary
+MONITOR_PRIMARY = _env("MONITOR_PRIMARY", "0") == "1"   # follow the OS primary display
 MONITOR_EPOCH = 0        # bumped when MONITOR_INDEX changes: capture re-picks in place
 
 # Capture cost at 4K is dominated by converting the BGRA frame to RGB. Instead of
@@ -294,6 +295,11 @@ SEND_BRIGHTNESS = _env("SEND_BRIGHTNESS", "1") == "1"
 # colour emits less luminous flux, so `value` is the only mode that keeps
 # apparent room brightness constant across hues.
 BRIGHTNESS_FROM = _env("BRIGHTNESS_FROM", "lstar")   # luminance | lstar | value
+# Brightness profile: a named starting point over the source channel, a gamma and a ceiling.
+# "balanced" is the identity, so an untouched install behaves exactly as before.
+BRIGHTNESS_PROFILE = _env("BRIGHTNESS_PROFILE", "balanced")
+BRIGHTNESS_GAMMA = float(_env("BRIGHTNESS_GAMMA", "1.0"))
+BRIGHTNESS_CEILING = float(_env("BRIGHTNESS_CEILING", "1.0"))
 # auto: neutral frames ride the bulb's colour-temperature channel, colour stays xy.
 # color_temp: neutral frames only. xy: never (the old behaviour, in every mode).
 WHITE_MODE = _env("WHITE_MODE", "auto")
@@ -1223,6 +1229,7 @@ function refreshVisibility() {
         if ("$ne" in want) return String(got) !== String(want.$ne);
         return true;
       }
+      if (Array.isArray(want)) return want.map(String).includes(String(got));
       return String(got) === String(want) || (typeof want === "boolean" && !!got === want);
     });
     row.hidden = !visible;
@@ -2190,6 +2197,18 @@ SETTINGS = [
     _spec("SEND_MODE", "enum", "xy", "Colour", "Payload colour space",
           "xy = chromaticity (precise, recommended). rgb = legacy rgb_color.",
           values=["xy", "rgb"], advanced=True),
+    _spec("BRIGHTNESS_PROFILE", "enum", "balanced", "Colour", "Brightness profile",
+          "balanced = perceptual (CIELAB L*), the default. linear = physical luminance. "
+          "gamma = follow the brightest channel with the gamma below. dim = quieter, capped "
+          "at 55%. custom = use the three settings below.",
+          values=["balanced", "linear", "gamma", "dim", "custom"]),
+    _spec("BRIGHTNESS_GAMMA", "float", 1.0, "Colour", "Brightness gamma",
+          "Response exponent: 1.0 is linear, 2.2 dims the way a screen does, below 1 lifts "
+          "shadows.", min=0.4, max=3.0, step=0.05,
+          show_if={"BRIGHTNESS_PROFILE": ["gamma", "custom"]}),
+    _spec("BRIGHTNESS_CEILING", "float", 1.0, "Colour", "Brightness ceiling",
+          "Upper limit for the brightness sent, as a fraction of full.", min=0.1, max=1.0,
+          step=0.05, show_if={"BRIGHTNESS_PROFILE": "custom"}),
     _spec("BRIGHTNESS_FROM", "enum", "lstar", "Calibration", "Brightness source",
           "luminance = physical light, lstar = perceptual CIELAB, value = brightest channel "
           "(hue has no effect).", values=["luminance", "lstar", "value"], advanced=True),
@@ -2212,6 +2231,9 @@ SETTINGS = [
           "Sampling rate while the screen is unchanged.", min=0.5, max=30.0, step=0.1, advanced=True),
     _spec("IDLE_AFTER", "int", 3, "Capture", "Idle after",
           "Identical frames before dropping to the idle rate.", min=0, max=60, advanced=True),
+    _spec("MONITOR_PRIMARY", "bool", False, "Capture", "Always use the primary monitor",
+          "Follow the display Windows marks as primary, whatever its position in the list. "
+          "Overrides the Monitor choice."),
     _spec("MONITOR_INDEX", "int", 1, "Capture", "Monitor",
           "Which screen to follow: 0 combines every monitor onto one canvas, 1 is "
           "the primary, 2+ are the others in the order mss reports them. Applies at once.",
@@ -2600,7 +2622,7 @@ def _apply_settings_locked(payload: dict, persist: bool = True) -> tuple[dict, l
         AUTOSTART_RESULT.clear()
         AUTOSTART_RESULT.update({"ok": ok, "detail": message})
         log.info("autostart: %s", message)
-    if "MONITOR_INDEX" in new:
+    if {"MONITOR_INDEX", "MONITOR_PRIMARY"} & set(new):
         # capture notices this on its next frame and re-picks, without a restart: the
         # restart path dropped the port and the config for anyone who did not start the
         # program with the same flags it re-execs with
@@ -3223,11 +3245,36 @@ def lstar_from_luminance(y: float) -> float:
     return 116.0 * f - 16.0
 
 
+# from: which channel feeds the curve (None = the BRIGHTNESS_FROM setting)
+# gamma: None = the BRIGHTNESS_GAMMA setting; ceiling: None = the BRIGHTNESS_CEILING setting
+BRIGHTNESS_PROFILES = {
+    # from=None keeps BRIGHTNESS_FROM, so choosing a profile never silently overrides the
+    # source channel the user set
+    "balanced": {"from": None, "gamma": 1.0, "ceiling": 1.0},
+    "linear": {"from": "luminance", "gamma": 1.0, "ceiling": 1.0},
+    "gamma": {"from": "value", "gamma": None, "ceiling": 1.0},
+    "dim": {"from": None, "gamma": 1.25, "ceiling": 0.55},
+    "custom": {"from": None, "gamma": None, "ceiling": None},
+}
+
+
+def brightness_profile() -> dict:
+    """The active profile as {from, gamma, ceiling}, with the explicit settings filled in."""
+    chosen = BRIGHTNESS_PROFILES.get(str(BRIGHTNESS_PROFILE), BRIGHTNESS_PROFILES["balanced"])
+    return {
+        "profile": str(BRIGHTNESS_PROFILE),
+        "from": chosen["from"] or BRIGHTNESS_FROM,
+        "gamma": (BRIGHTNESS_GAMMA if chosen["gamma"] is None else chosen["gamma"]),
+        "ceiling": (BRIGHTNESS_CEILING if chosen["ceiling"] is None else chosen["ceiling"]),
+    }
+
+
 def brightness_channel(colour: dict) -> float:
     """The 0..1 quantity the brightness curve is applied to."""
-    if BRIGHTNESS_FROM == "value":
+    source = brightness_profile()["from"]
+    if source == "value":
         return max(colour["rgb"]) / 255.0
-    if BRIGHTNESS_FROM == "lstar":
+    if source == "lstar":
         return lstar_from_luminance(colour["luminance"]) / 100.0
     return colour["luminance"]
 
@@ -3239,6 +3286,10 @@ def brightness_for_colour(colour: dict) -> int:
     else:
         # the curve - measured, or the identity default - decides the response
         level = float(brightness_for_luminance(brightness_channel(colour)))
+        profile = brightness_profile()
+        if abs(profile["gamma"] - 1.0) > 1e-6:
+            level = 255.0 * (max(0.0, min(1.0, level / 255.0)) ** profile["gamma"])
+        level *= max(0.0, min(1.0, profile["ceiling"]))
     cap = float(colour.get("calibration_cap", 1.0))
     if cap != 1.0:                           # ... and no colour outshines another
         level *= max(0.0, min(CAL_CAP_LIMIT, cap))   # above 1 is legitimate: 255 clamps
@@ -4121,12 +4172,27 @@ def calibrate(verbose: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------- capture ---
-def pick_monitor(monitors: list, wanted: int) -> tuple[int, str | None]:
+def primary_monitor_index(monitors: list) -> int:
+    """The monitor Windows calls primary: the one whose rectangle contains the desktop origin.
+
+    monitors[0] is the synthetic all-screens canvas and also covers the origin, so it is skipped.
+    A monitor to the left has right edge 0 and one above has bottom edge 0, so neither matches.
+    """
+    for i, monitor in enumerate(monitors[1:], start=1):
+        left, top = monitor.get("left", 0), monitor.get("top", 0)
+        if left <= 0 < left + monitor.get("width", 0) and top <= 0 < top + monitor.get("height", 0):
+            return i
+    return 1 if len(monitors) > 1 else 0
+
+
+def pick_monitor(monitors: list, wanted: int, primary: bool = False) -> tuple[int, str | None]:
     """Choose a monitor that exists, and say so when the configured one doesn't.
 
     monitors[0] is mss's synthetic "all screens" canvas, so a machine with two
     screens reports three entries and only 1..2 are real.
     """
+    if primary and len(monitors) > 1:
+        return primary_monitor_index(monitors), None
     screens = max(0, len(monitors) - 1)
     if 0 <= wanted < len(monitors):
         return wanted, None
@@ -4237,7 +4303,7 @@ def capture_loop() -> None:
 
     try:
         monitors = grabber.monitors
-        index, warning = pick_monitor(monitors, MONITOR_INDEX)
+        index, warning = pick_monitor(monitors, MONITOR_INDEX, MONITOR_PRIMARY)
         if warning:
             log.error(warning)
         monitor = monitors[index]
@@ -4282,7 +4348,7 @@ def capture_loop() -> None:
             # start it with the same flags).
             seen_epoch = MONITOR_EPOCH
             try:
-                index, warning = pick_monitor(grabber.monitors, MONITOR_INDEX)
+                index, warning = pick_monitor(grabber.monitors, MONITOR_INDEX, MONITOR_PRIMARY)
                 if warning:
                     log.error(warning)
                 monitor = grabber.monitors[index]

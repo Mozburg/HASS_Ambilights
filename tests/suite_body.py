@@ -1738,6 +1738,52 @@ assert "setInterval(pollUpdate" in _ui_src, "the page has to keep asking"
 assert "api/update?refresh=1" in _ui_src, "and ask for a fresh answer when it opens"
 print("update delivery ok: found, notified once via tray, refreshed on page open")
 
+# --- brightness profiles and the primary monitor ---------------------------
+def _grey(value=128):
+    r = g = b = value
+    lin = (value / 255.0) ** 2.2
+    return {"rgb": [r, g, b], "luminance": lin, "xy": [0.3127, 0.3290]}
+
+
+_keep = (m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA, m.BRIGHTNESS_CEILING, m.BRIGHTNESS_FROM)
+try:
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "balanced", 1.0
+    m.BRIGHTNESS_CEILING, m.BRIGHTNESS_FROM = 1.0, "lstar"
+    _base = m.brightness_for_colour(_grey())
+    assert m.brightness_profile()["gamma"] == 1.0, "balanced is the identity"
+
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA = "gamma", 2.2
+    _dark = m.brightness_for_colour(_grey())
+    m.BRIGHTNESS_GAMMA = 0.6
+    _lifted = m.brightness_for_colour(_grey())
+    assert _dark < _base < _lifted, (
+        f"a gamma above 1 must darken and below 1 lift: {_dark} / {_base} / {_lifted}")
+
+    m.BRIGHTNESS_PROFILE = "dim"
+    assert m.brightness_for_colour(_grey()) <= round(255 * 0.55), "dim is capped at 55%"
+    assert m.brightness_profile()["ceiling"] == 0.55, m.brightness_profile()
+
+    m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_CEILING, m.BRIGHTNESS_GAMMA = "custom", 0.8, 1.0
+    assert m.brightness_profile()["ceiling"] == 0.8, "custom uses the explicit ceiling"
+    assert m.brightness_for_colour(_grey()) <= round(255 * 0.8), "and applies it"
+
+    # a reordered monitor list must not move the capture off the primary
+    _mons = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
+             {"left": -1920, "top": 0, "width": 1920, "height": 1080},   # left of primary
+             {"left": 0, "top": 0, "width": 1920, "height": 1080},        # primary, at 2
+             {"left": 1920, "top": 0, "width": 2560, "height": 1440}]     # right of primary
+    assert m.primary_monitor_index(_mons) == 2, m.primary_monitor_index(_mons)
+    assert m.pick_monitor(_mons, 3, True)[0] == 2, "primary=True must ignore MONITOR_INDEX"
+    assert m.pick_monitor(_mons, 3, False)[0] == 3, "primary=False keeps the chosen monitor"
+    _no_primary = [{"left": 0, "top": 0, "width": 3840, "height": 1080},
+                   {"left": 100, "top": 100, "width": 800, "height": 600}]
+    assert m.pick_monitor(_no_primary, 1, True)[0] == 1, "fall back to the first real monitor"
+    assert "Array.isArray(want)" in _ui_src, "show_if must accept a list of allowed values"
+    print("profiles ok: balanced/linear/gamma/dim/custom, gamma both ways, primary monitor")
+finally:
+    (m.BRIGHTNESS_PROFILE, m.BRIGHTNESS_GAMMA, m.BRIGHTNESS_CEILING,
+     m.BRIGHTNESS_FROM) = _keep
+
 # --- pause: the lights stop being told anything ----------------------------
 assert 'id="pause"' in _ui_src, "the settings page needs a pause control"
 assert "async function togglePause" in _ui_src and "togglePause;" in _ui_src, (

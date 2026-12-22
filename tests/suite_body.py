@@ -1909,6 +1909,30 @@ _icon = m.tray_icon_image()
 assert _icon.size == (64, 64) and _icon.mode == "RGBA"
 assert isinstance(m.gui_available(), bool)          # must not raise without pywebview
 
+# one copy per user session: an OS lock, not a port probe. Proven across processes.
+import subprocess as _subprocess
+_src_text = Path(m.__file__).read_text(encoding="utf-8")
+assert _src_text.index("got_lock = acquire_instance_lock()") < _src_text.index(
+    "existing = find_instance(host, BIND_PORT)"), "the lock must be taken before the probe"
+_lock_prog = (
+    "import sys; sys.path.insert(0, %r)\n"
+    "import hass_ambilights as m\n"
+    "got = m.acquire_instance_lock()\n"
+    "print('held' if got else 'busy', flush=True)\n"
+    "if got: sys.stdin.readline()\n"
+) % str(Path(m.__file__).resolve().parent)
+_holder = _subprocess.Popen([sys.executable, "-c", _lock_prog], stdin=_subprocess.PIPE,
+                            stdout=_subprocess.PIPE, text=True)
+assert _holder.stdout.readline().strip() == "held", "the first instance must get the lock"
+_second = _subprocess.run([sys.executable, "-c", _lock_prog], capture_output=True, text=True,
+                          timeout=60)
+assert _second.stdout.strip() == "busy", (
+    "a second instance started while the first is alive must be refused: " + _second.stderr[-200:])
+_holder.stdin.write("x\n"); _holder.stdin.flush(); _holder.wait(timeout=30)
+_third = _subprocess.run([sys.executable, "-c", _lock_prog], capture_output=True, text=True,
+                         timeout=60)
+assert _third.stdout.strip() == "held", "the lock must be released when the holder exits"
+
 # a busy port must not be chosen, and an unknown server is not "already running"
 import socket as _socket
 _srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)

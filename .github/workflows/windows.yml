@@ -307,6 +307,23 @@ jobs:
             }
             Write-Host "installed build can open its window"
 
+            # a second copy must refuse to start: autostart plus a double click used to
+            # leave two capture loops driving the same lights, which looks like flicker
+            $env:BIND_PORT = "8125"
+            $env:DRY_RUN = "1"
+            $env:HA_URL = "http://127.0.0.1:9"
+            $env:CONFIG_FILE = (Join-Path $env:TEMP "installed-ci.json")
+            $dup = Start-Process -FilePath $exe -ArgumentList "--server", "--no-browser" -PassThru
+            $dup.WaitForExit(20000) | Out-Null
+            Remove-Item Env:BIND_PORT, Env:DRY_RUN, Env:HA_URL, Env:CONFIG_FILE -ErrorAction SilentlyContinue
+            if (-not $dup.HasExited) {
+              Stop-Process -Id $dup.Id -Force -ErrorAction SilentlyContinue
+              Emit-Failure "a second copy of the installed app kept running alongside the first"
+              throw "two instances ran at once"
+            }
+            if ($proc.HasExited) { throw "the first instance exited when a second started" }
+            Write-Host "second copy refused: single instance holds"
+
             # the uninstall is a clean reset: seed everything it writes, prove none survives
             Stop-App | Out-Null
             $cfg = Join-Path $data "config.json"

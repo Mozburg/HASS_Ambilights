@@ -193,7 +193,7 @@ from PIL import Image
 #   MINOR - a new capability, backwards compatible
 #   PATCH - a bug fix
 # Bump this before tagging a release; CI checks the format and the CHANGELOG.
-__version__ = "2.17.0"
+__version__ = "2.17.1"
 
 
 # ---------------------------------------------------------------- config ----
@@ -4581,6 +4581,66 @@ def port_is_ours(host: str, port: int, timeout: float = 1.0) -> bool:
     return isinstance(body, dict) and "version" in body and "lights" in body
 
 
+INSTANCE_LOCK = None            # the held lock (mutex handle or open file); never closed
+INSTANCE_MUTEX = "Local\\HASSAmbilights-single-instance"
+
+
+def instance_lock_file() -> Path:
+    """Where the POSIX lock lives: per-user temp directory, wiped by the OS over time."""
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "hass-ambilights.lock"
+
+
+def acquire_instance_lock() -> bool:
+    """Take the single-instance lock; False when another copy already owns it.
+
+    Windows: a named mutex (kernel releases it with the process). Elsewhere: flock on a
+    file in the temp directory. If the OS refuses, fail open - never stop the app from
+    starting because a lock could not be created.
+    """
+    global INSTANCE_LOCK
+    if INSTANCE_LOCK is not None:
+        return True
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
+            kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+            handle = kernel32.CreateMutexW(None, True, INSTANCE_MUTEX)
+            if not handle:
+                log.warning("single-instance mutex unavailable (error %s) - continuing",
+                            ctypes.get_last_error())
+                INSTANCE_LOCK = True
+                return True
+            if ctypes.get_last_error() == 183:          # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(handle)
+                return False
+            INSTANCE_LOCK = handle
+            return True
+        import fcntl
+
+        handle = open(instance_lock_file(), "a+")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+        INSTANCE_LOCK = handle
+        return True
+    except Exception as exc:                    # noqa: BLE001 - a missing lock must not brick it
+        log.warning("single-instance lock unavailable (%s) - continuing without it", exc)
+        INSTANCE_LOCK = True
+        return True
+
+
 def find_instance(host: str, first: int, limit: int = 12) -> int | None:
     """Port of an instance that is already running, if any."""
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
@@ -6650,7 +6710,24 @@ def _run() -> None:
 
     host = "127.0.0.1" if BIND_HOST in ("0.0.0.0", "::") else BIND_HOST
 
+    # The OS lock is the authority: a port probe alone raced when two copies started
+    # together, and the second one just took the next free port and ran beside the first.
+    got_lock = acquire_instance_lock()
     existing = find_instance(host, BIND_PORT)
+    if not got_lock and existing is None:
+        # the owner is still starting up and has not bound its port yet - wait for it
+        deadline = time.monotonic() + 15.0
+        while existing is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+            existing = find_instance(host, BIND_PORT)
+        if existing is None:
+            log.error("another copy is already running and not answering on %s..%s - "
+                      "exiting instead of starting a second one", BIND_PORT, BIND_PORT + 11)
+            close_splash()
+            raise SystemExit(3 if mode == "server" else 0)
+    elif got_lock and existing is not None:
+        log.warning("port %s is already served by another copy of the app - using that one",
+                    existing)
     if existing is not None:
         url = f"http://{host}:{existing}/"
         log.info("HASS Ambilights is already running at %s", url)
@@ -6660,6 +6737,8 @@ def _run() -> None:
             # inactive while nothing new is served: say so with a failure code
             log.error("another instance is already serving %s - exiting", url)
             raise SystemExit(3)
+        if mode == "tray":
+            raise SystemExit(0)             # the tray is already up: nothing to open
         if mode == "window" and gui_available():
             run_window(landing_url(url))
         else:

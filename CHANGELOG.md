@@ -8,6 +8,21 @@ and `hass_ambilights.py --version`.
 
 ## [Unreleased]
 
+## [2.17.1] — 2026-11-23
+
+### Fixed
+- **Two copies of the app could run at once and fight over the lights** (visible as
+  flickering brightness, since both capture loops send). The single-instance guard was a port
+  probe done before binding: two copies started together (autostart at logon plus a double
+  click, two quick double clicks, a relaunch after an update) both saw "nothing running",
+  and the second one simply took the next free port and kept going. A real OS lock is now
+  taken before the probe and held for the life of the process — a named mutex on Windows, an
+  exclusive lock on a file in the temp directory elsewhere — so it cannot race and cannot go
+  stale after a crash.
+- A second launch now waits up to 15 s for the running copy's port, then opens that copy's
+  settings window (or exits 0 for a duplicate `--tray`, and exits 3 for `--server`).
+- The Windows CI install check starts a second copy and fails if it stays alive.
+
 ## [2.17.0] — 2026-11-23
 
 ### Changed
